@@ -3,6 +3,10 @@ import { test, expect } from '@playwright/test';
 // Browser (Playwright) tests for the one-screen chat room app.
 //
 // Screen contract (client/src/App.jsx):
+//   - first screen (no user in sessionStorage): only a username input and a
+//     sign-in button ("Sign in" / "Log in" / "Login"); the openApp helper
+//     signs in with a unique user per test, after which the lobby shows
+//     "Signed in as <name>" and a "Change user" button
 //   - heading "Chat rooms", a "Room name" text input, a "Create" button
 //   - heading "Existing chat rooms" and a list of rooms, each row showing
 //     the room name and a "Join" button
@@ -16,6 +20,35 @@ let counter = 0;
 function uniqueRoomName(prefix) {
   counter += 1;
   return `${prefix} ${Date.now()} ${counter} ${Math.floor(Math.random() * 1_000_000)}`;
+}
+
+let userCounter = 0;
+function uniqueUsername() {
+  userCounter += 1;
+  // 1-20 chars, letters/digits/_/- only.
+  return `u${userCounter}${Date.now()}${Math.floor(Math.random() * 1000)}`.slice(0, 20);
+}
+
+function usernameInput(page) {
+  return page.getByLabel(/username/i).or(page.getByPlaceholder(/username/i)).first();
+}
+
+function loginButton(page) {
+  return page.getByRole('button', { name: /sign in|log in|login|^enter$|continue/i }).first();
+}
+
+async function signIn(page, username) {
+  await page.goto('/');
+  const signedIn = page.getByText(/signed in as/i).first();
+  if (await signedIn.isVisible().catch(() => false)) {
+    return;
+  }
+  await expect(usernameInput(page)).toBeVisible();
+  await usernameInput(page).fill(username);
+  await loginButton(page).click();
+  await expect(
+    page.getByText(new RegExp(`signed in as ${username}`, 'i')),
+  ).toBeVisible();
 }
 
 function roomNameInput(page) {
@@ -36,7 +69,7 @@ function joinButtonFor(page, name) {
 }
 
 async function openApp(page) {
-  await page.goto('/');
+  await signIn(page, uniqueUsername());
   await expect(page.getByRole('heading', { name: 'Chat rooms', exact: true })).toBeVisible();
   await expect(roomNameInput(page)).toBeVisible();
   await expect(createButton(page)).toBeVisible();

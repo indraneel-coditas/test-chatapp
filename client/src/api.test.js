@@ -4,7 +4,14 @@
 //   listRooms() | fetchRooms() | getRooms()  -> GET /api/rooms
 //   createRoom(name) | addRoom(name)         -> POST /api/rooms { name }
 //   joinRoom(id) | joinChatRoom(id)          -> POST /api/rooms/:id/join
-// Each resolves to the parsed JSON room / room list returned by the backend.
+//   login(username) and aliases below        -> POST /api/users { username }
+//   listMessages(roomId) and aliases below   -> GET /api/rooms/:id/messages
+//   sendMessage(roomId, text, userId) and aliases below
+//                                            -> POST /api/rooms/:id/messages
+//                                               { text } with X-User-Id header
+// Each resolves to the parsed JSON returned by the backend. For the new
+// helpers the tests accept the common calling conventions (positional
+// strings or an options object) and assert on the actual HTTP request made.
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import * as apiModule from './api.js';
 
@@ -23,6 +30,35 @@ function pickFunction(names) {
 const listRooms = pickFunction(['listRooms', 'fetchRooms', 'getRooms', 'loadRooms', 'fetchChatRooms']);
 const createRoom = pickFunction(['createRoom', 'addRoom', 'createChatRoom']);
 const joinRoom = pickFunction(['joinRoom', 'joinChatRoom']);
+const login = pickFunction([
+  'login',
+  'loginUser',
+  'createOrLoginUser',
+  'createOrGetUser',
+  'getOrCreateUser',
+  'createUser',
+  'signIn',
+  'authenticate',
+  'postUser',
+  'upsertUser',
+]);
+const listMessages = pickFunction([
+  'listMessages',
+  'getMessages',
+  'fetchMessages',
+  'loadMessages',
+  'listRoomMessages',
+  'getRoomMessages',
+  'fetchRoomMessages',
+]);
+const sendMessage = pickFunction([
+  'sendMessage',
+  'postMessage',
+  'createMessage',
+  'sendRoomMessage',
+  'postRoomMessage',
+  'addMessage',
+]);
 
 function fakeFetchResponse(status, data) {
   return {
@@ -57,6 +93,20 @@ function bodyOf(init) {
   return init.body;
 }
 
+function headerOf(init, name) {
+  const headers = init?.headers;
+  if (!headers) return undefined;
+  if (typeof headers.get === 'function') return headers.get(name) ?? undefined;
+  if (Array.isArray(headers)) {
+    const entry = headers.find(([key]) => String(key).toLowerCase() === name.toLowerCase());
+    return entry ? entry[1] : undefined;
+  }
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === name.toLowerCase()) return headers[key];
+  }
+  return undefined;
+}
+
 function asRoomList(value) {
   if (Array.isArray(value)) return value;
   if (value && Array.isArray(value.rooms)) return value.rooms;
@@ -67,6 +117,27 @@ function asRoomList(value) {
 function asRoom(value) {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     return value.room ?? value.data ?? value;
+  }
+  return value;
+}
+
+function asUser(value) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return value.user ?? value.data ?? value;
+  }
+  return value;
+}
+
+function asMessageList(value) {
+  if (Array.isArray(value)) return value;
+  if (value && Array.isArray(value.messages)) return value.messages;
+  if (value && Array.isArray(value.data)) return value.data;
+  return value;
+}
+
+function asMessage(value) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return value.message ?? value.data ?? value;
   }
   return value;
 }
@@ -118,5 +189,132 @@ describe('client api', () => {
     expect(url).toContain('/api/rooms/42/join');
     expect(methodOf(init)).toBe('POST');
     expect(asRoom(result)).toEqual(expect.objectContaining({ id: '42', name: 'General' }));
+  });
+});
+
+describe('client chat api', () => {
+  test('login helper posts { username } to /api/users and resolves to { id, username }', async () => {
+    expect(
+      login,
+      'client/src/api.js must export a login helper (login/loginUser/createOrLoginUser/createUser/signIn/...)',
+    ).toBeTypeOf('function');
+
+    const user = { id: 'user-1', username: 'alice' };
+    const attempts = [['alice'], [{ username: 'alice' }]];
+    let matched = null;
+
+    for (const args of attempts) {
+      globalThis.fetch.mockClear();
+      globalThis.fetch.mockResolvedValue(fakeFetchResponse(201, user));
+      let result;
+      try {
+        result = await login(...args);
+      } catch {
+        continue;
+      }
+      const { url, init } = lastFetchCall();
+      if (
+        url.includes('/api/users') &&
+        methodOf(init) === 'POST' &&
+        (bodyOf(init).username === 'alice')
+      ) {
+        matched = { result, url, init };
+        break;
+      }
+    }
+
+    expect(matched, 'login helper must POST { username: "alice" } to /api/users').toBeTruthy();
+    expect(matched.url).toContain('/api/users');
+    expect(methodOf(matched.init)).toBe('POST');
+    expect(asUser(matched.result)).toEqual(expect.objectContaining({ id: 'user-1', username: 'alice' }));
+  });
+
+  test('list-messages helper GETs /api/rooms/:id/messages and resolves to the message list', async () => {
+    expect(
+      listMessages,
+      'client/src/api.js must export a list-messages helper (listMessages/getMessages/fetchMessages/loadMessages/...)',
+    ).toBeTypeOf('function');
+
+    const messages = [
+      { id: 'm1', roomId: 'room-42', userId: 'user-1', username: 'alice', text: 'hi', createdAt: '2026-01-01T10:00:00.000Z' },
+      { id: 'm2', roomId: 'room-42', userId: 'user-2', username: 'bob', text: 'hello', createdAt: '2026-01-01T10:01:00.000Z' },
+    ];
+    const attempts = [['room-42'], [{ roomId: 'room-42' }], [{ id: 'room-42' }]];
+    let matched = null;
+
+    for (const args of attempts) {
+      globalThis.fetch.mockClear();
+      globalThis.fetch.mockResolvedValue(fakeFetchResponse(200, messages));
+      let result;
+      try {
+        result = await listMessages(...args);
+      } catch {
+        continue;
+      }
+      const { url, init } = lastFetchCall();
+      if (url.includes('/api/rooms/room-42/messages') && methodOf(init) === 'GET') {
+        matched = { result, url, init };
+        break;
+      }
+    }
+
+    expect(matched, 'list-messages helper must GET /api/rooms/room-42/messages').toBeTruthy();
+    expect(asMessageList(matched.result)).toEqual(messages);
+  });
+
+  test('send-message helper posts { text } to /api/rooms/:id/messages with the X-User-Id header', async () => {
+    expect(
+      sendMessage,
+      'client/src/api.js must export a send-message helper (sendMessage/postMessage/createMessage/...)',
+    ).toBeTypeOf('function');
+
+    const created = {
+      id: 'm9',
+      roomId: 'room-42',
+      userId: 'user-7',
+      username: 'alice',
+      text: 'hello there',
+      createdAt: '2026-01-01T10:02:00.000Z',
+    };
+    // Canonical: sendMessage(roomId, text, userId). Other common shapes accepted.
+    const attempts = [
+      ['room-42', 'hello there', 'user-7'],
+      ['room-42', 'user-7', 'hello there'],
+      ['room-42', { text: 'hello there', userId: 'user-7' }],
+      ['room-42', { text: 'hello there' }, 'user-7'],
+      [{ roomId: 'room-42', text: 'hello there', userId: 'user-7' }],
+      [{ roomId: 'room-42', text: 'hello there' }, 'user-7'],
+    ];
+    let matched = null;
+
+    for (const args of attempts) {
+      globalThis.fetch.mockClear();
+      globalThis.fetch.mockResolvedValue(fakeFetchResponse(201, created));
+      let result;
+      try {
+        result = await sendMessage(...args);
+      } catch {
+        continue;
+      }
+      if (globalThis.fetch.mock.calls.length === 0) continue;
+      const { url, init } = lastFetchCall();
+      const body = bodyOf(init);
+      const userIdHeader = headerOf(init, 'X-User-Id');
+      if (
+        url.includes('/api/rooms/room-42/messages') &&
+        methodOf(init) === 'POST' &&
+        body.text === 'hello there' &&
+        String(userIdHeader) === 'user-7'
+      ) {
+        matched = { result, url, init };
+        break;
+      }
+    }
+
+    expect(
+      matched,
+      'send-message helper must POST { text: "hello there" } to /api/rooms/room-42/messages with header X-User-Id: user-7',
+    ).toBeTruthy();
+    expect(asMessage(matched.result)).toEqual(expect.objectContaining({ id: 'm9', text: 'hello there', username: 'alice' }));
   });
 });
